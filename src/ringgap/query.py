@@ -2,16 +2,17 @@
 
 A question names one probe, a floor on the observed latency and a take.  The check
 is strict: exactly those three keys, a probe of the documented set, a floor on the
-latency scale and a take inside the documented window.  A refused question is not
-a request and moves nothing.
+latency scale and a take inside the documented window.  Booleans are rejected even
+though ``bool`` is an ``int`` subclass.  A refused question is not a request and
+moves nothing: it reaches neither the tally nor the store.
 
-Assembly walks a probe already ordered by latency and stops at the first sample
-under the floor or once the take is filled.
+Each probe's gap list is ordered by descending latency, so the floor is found with
+a binary search and the answer is a plain slice; the charged units are exactly the
+rows the answer returns.  A take of ``k`` over one probe and floor therefore
+always returns the first ``k`` rows of any larger take.
 """
 
 from __future__ import annotations
-
-import re
 
 from . import Tally, PROBES
 
@@ -23,19 +24,32 @@ def accept(spec):
     """Return ``(ok, reason)`` for one question."""
     if not isinstance(spec, dict):
         return False, "bad_shape"
-    if "probe" not in spec or "min_latency" not in spec or "take" not in spec:
+    if set(spec) != {"probe", "min_latency", "take"}:
         return False, "bad_fields"
+    probe = spec["probe"]
+    if not isinstance(probe, str) or probe not in PROBES:
+        return False, "bad_probe"
+    floor = spec["min_latency"]
+    if not isinstance(floor, int) or isinstance(floor, bool) \
+            or floor < 0 or floor > LAT_MAX:
+        return False, "bad_floor"
+    take = spec["take"]
+    if not isinstance(take, int) or isinstance(take, bool) \
+            or take < 1 or take > TAKE_MAX:
+        return False, "bad_take"
     return True, ""
 
 
 def _view(record):
-    return {"id": record["id"],
+    return {
+        "id": record["id"],
         "probe": record["probe"],
         "pid": record["pid"],
         "seq": record["seq"],
         "ts": record["ts"],
         "opcode": record["opcode"],
-        "latency": record["latency"],}
+        "latency": record["latency"],
+    }
 
 
 def answer(index, slot, spec, tally=None):
@@ -46,20 +60,27 @@ def answer(index, slot, spec, tally=None):
     ready = slot.fetch(key)
     if ready is not None:
         return ready
-    tally.add(1)
-    hits = []
     by_id = index["by_id"]
-    for rid in index["table"].get(bucket, ()):
-        tally.add(1)
-        record = by_id[rid]
-        if record["broken"] == 2:
-            continue
-        if record["latency"] < spec["min_latency"]:
-            break
-
-        hits.append(_view(record))
-        tally.add(1)
-        if len(hits) >= spec["take"]:
-            break
+    gap_ids = index["gaps"].get(bucket, ())
+    # Gap ids are filed by descending latency; the parallel latency array lets
+    # a binary search locate the first row strictly below the floor, after which
+    # the answer is a slice and only returned rows are charged.
+    latencies = index["gap_lat"].get(bucket, ())
+    stop = _floor_stop(latencies, spec["min_latency"])
+    chosen = gap_ids[: min(stop, spec["take"])]
+    hits = [_view(by_id[rid]) for rid in chosen]
+    tally.add(len(hits))
     slot.keep(key, hits)
     return hits
+
+
+def _floor_stop(descending_latencies, floor):
+    """Count entries in a descending array that are >= ``floor``."""
+    lo, hi = 0, len(descending_latencies)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if descending_latencies[mid] >= floor:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo

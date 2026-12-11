@@ -2,17 +2,19 @@
 
 The key is the whole question.  A full store retires its least recently touched
 resident before admitting a new one, so a review that revisits a probe soon after
-asking about it finds the answer still warm.
+asking about it finds the answer still warm.  At capacity zero nothing is ever
+stored, so every question is answered straight from the table.
 
-A stored list is never handed out by reference.  Every fetch rebuilds the dicts,
-which keeps a caller that edits its result from poisoning the next answer.
+A stored list is never handed out by reference, on either side of the store:
+keeping copies the rows in and fetching rebuilds them on the way out, which keeps
+a caller that edits its result from poisoning the next answer.
 """
 
 from __future__ import annotations
 
 
 class Slot:
-    """A bounded store for assembled answer lists."""
+    """A bounded LRU store for assembled answer lists."""
 
     def __init__(self, capacity=8):
         self.capacity = int(capacity)
@@ -24,10 +26,9 @@ class Slot:
     def fetch(self, key):
         if key in self._items:
             self.hits += 1
-            if key in self._order:
-                self._order.remove(key)
+            self._order.remove(key)
             self._order.append(key)
-            return self._items[key]
+            return [dict(hit) for hit in self._items[key]]
         self.misses += 1
         return None
 
@@ -36,7 +37,8 @@ class Slot:
             return
         if key in self._order:
             self._order.remove(key)
-        if len(self._order) > self.capacity:
+            self._items.pop(key, None)
+        while len(self._order) >= self.capacity:
             self._items.pop(self._order.pop(0), None)
         self._order.append(key)
         self._items[key] = [dict(hit) for hit in hits]

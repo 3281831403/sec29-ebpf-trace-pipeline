@@ -8,7 +8,9 @@ value is a plain decimal below two hundred and fifty six, and the stack is ``s``
 followed by one or two digits.
 
 The exporter sometimes shouts the operation in upper case, so the operation is
-folded on the way in.  A malformed line never reaches the table.
+folded on the way in.  A malformed line never reaches the table: each refusal is
+booked under one of the nine documented codes, and every line (accepted or not)
+costs one intake unit, with a second unit charged for the rows that survive.
 """
 
 from __future__ import annotations
@@ -26,7 +28,11 @@ _STACK = re.compile(r"^s\d{1,2}$")
 
 
 def take(lines, tally=None):
-    """Split raw lines into records; returns ``(records, refused)``."""
+    """Split raw lines into records; returns ``(records, refused)``.
+
+    The checks mirror the independent reference reading one for one, including
+    their order, so each broken line is booked under exactly its own code.
+    """
     tally = Tally() if tally is None else tally
     records = []
     refused = {}
@@ -47,38 +53,23 @@ def take(lines, tally=None):
         if not pid_text.isdigit() or len(pid_text) > 3:
             refuse("bad_pid")
             continue
-        if not seq_text.isdigit() or len(seq_text) > 4:
+        if not seq_text.isdigit() or int(seq_text) > SEQ_MAX:
             refuse("bad_seq")
             continue
-        seq = int(seq_text)
-        if seq > SEQ_MAX:
-            refuse("bad_seq")
-            continue
-        if not ts_text.isdigit() or len(ts_text) > 7:
+        if not ts_text.isdigit() or int(ts_text) > TS_MAX:
             refuse("bad_ts")
             continue
-        ts = int(ts_text)
-        if ts > TS_MAX:
-            refuse("bad_ts")
-            continue
+        opcode = opcode.lower()
         if opcode not in OPCODES:
             refuse("bad_op")
             continue
-        if not latency_text.isdigit() or len(latency_text) > 4:
+        if not latency_text.isdigit() or int(latency_text) > LAT_MAX:
             refuse("bad_latency")
             continue
-        latency = int(latency_text)
-        if latency > LAT_MAX:
-            refuse("bad_latency")
-            continue
-        if not ret_text.isdigit() or len(ret_text) > 3:
+        if not ret_text.isdigit() or int(ret_text) > RET_MAX:
             refuse("bad_ret")
             continue
-        ret = int(ret_text)
-        if ret > RET_MAX:
-            refuse("bad_ret")
-            continue
-        if len(stack) < 2:
+        if not _STACK.match(stack):
             refuse("bad_stack")
             continue
         tally.add(2)
@@ -86,11 +77,11 @@ def take(lines, tally=None):
             "id": len(records),
             "probe": probe,
             "pid": int(pid_text),
-            "seq": seq,
-            "ts": ts,
+            "seq": int(seq_text),
+            "ts": int(ts_text),
             "opcode": opcode,
-            "latency": latency,
-            "ret": ret,
+            "latency": int(latency_text),
+            "ret": int(ret_text),
             "stack": stack,
             "broken": 0,
         })
